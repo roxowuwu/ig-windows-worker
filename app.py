@@ -173,9 +173,9 @@ def main():
     target_id = first_client.user_id_from_username(target)
     print(f"\nConnected! Target: @{target} (id={target_id})\n")
 
-    print(f"Scanning recent posts (up to {BACKLOG_FETCH_LIMIT})...")
+    print(f"Scanning recent posts (up to {BACKLOG_FETCH_LIMIT}, newest to oldest)...")
     try:
-        all_medias = list(reversed(first_client.user_medias(target_id, amount=BACKLOG_FETCH_LIMIT)))
+        all_medias = list(first_client.user_medias(target_id, amount=BACKLOG_FETCH_LIMIT))
         print(f"Found {len(all_medias)} posts.")
     except Exception as e:
         print(f"Error fetching posts: {e}")
@@ -207,7 +207,7 @@ def main():
     print("\nInitial posts done! Watching for new posts...")
     while clients:
         try:
-            recent = list(reversed(next(iter(clients.values())).user_medias(target_id, amount=5)))
+            recent = list(next(iter(clients.values())).user_medias(target_id, amount=5))
             for media in recent:
                 mid = str(media.id)
                 accounts_list = list(clients.items())
