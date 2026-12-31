@@ -57,18 +57,39 @@ def grab_sessionid_via_browser(username: str) -> str:
     print("The window will close automatically once login is detected.\n")
 
     sessionid = ""
+    launch_args = [
+        "--disable-blink-features=AutomationControlled",
+    ]
+
     with sync_playwright() as p:
         # Use system Chrome/Edge on Windows if available, otherwise bundled Chromium
         try:
-            browser = p.chromium.launch(headless=False, channel="chrome")
+            browser = p.chromium.launch(
+                headless=False,
+                channel="chrome",
+                args=launch_args,
+                ignore_default_args=["--enable-automation"],
+            )
         except Exception:
             try:
-                browser = p.chromium.launch(headless=False, channel="msedge")
+                browser = p.chromium.launch(
+                    headless=False,
+                    channel="msedge",
+                    args=launch_args,
+                    ignore_default_args=["--enable-automation"],
+                )
             except Exception:
-                browser = p.chromium.launch(headless=False)
+                browser = p.chromium.launch(
+                    headless=False,
+                    args=launch_args,
+                    ignore_default_args=["--enable-automation"],
+                )
 
         context = browser.new_context()
         page = context.new_page()
+        page.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
+        )
         page.goto("https://www.instagram.com/accounts/login/", wait_until="domcontentloaded")
 
         # Poll cookies until Instagram issues sessionid (max 5 minutes)
