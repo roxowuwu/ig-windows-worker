@@ -1,2 +1,4 @@
 instagrapi>=3.2.26
 python-dotenv>=1.0.0
+instagrapi
+playwright

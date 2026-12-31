@@ -10,6 +10,7 @@ from instagrapi.exceptions import (
     LoginRequired,
     PleaseWaitFewMinutes,
 )
+from playwright.sync_api import sync_playwright
 
 CONFIG_PATH = Path("config.json")
 COMMENTS_PATH = Path("comments.txt")
@@ -49,6 +50,46 @@ def mark_processed(username: str, media_id: str):
         )
 
 
+def grab_sessionid_via_browser(username: str) -> str:
+    """Opens a visible browser window so the user logs in normally."""
+    print(f"\n[{username}] A browser window will open shortly.")
+    print("Please log in to Instagram normally (including any OTP/2FA).")
+    print("The window will close automatically once login is detected.\n")
+
+    sessionid = ""
+    with sync_playwright() as p:
+        # Use system Chrome/Edge on Windows if available, otherwise bundled Chromium
+        try:
+            browser = p.chromium.launch(headless=False, channel="chrome")
+        except Exception:
+            try:
+                browser = p.chromium.launch(headless=False, channel="msedge")
+            except Exception:
+                browser = p.chromium.launch(headless=False)
+
+        context = browser.new_context()
+        page = context.new_page()
+        page.goto("https://www.instagram.com/accounts/login/", wait_until="domcontentloaded")
+
+        # Poll cookies until Instagram issues sessionid (max 5 minutes)
+        for _ in range(150):
+            cookies = context.cookies("https://www.instagram.com")
+            for c in cookies:
+                if c["name"] == "sessionid" and c["value"]:
+                    sessionid = c["value"]
+                    break
+            if sessionid:
+                break
+            time.sleep(2)
+
+        browser.close()
+
+    if not sessionid:
+        raise RuntimeError(f"Login timed out for @{username}. No session detected.")
+    print(f"[{username}] Login detected! Saving session...")
+    return sessionid
+
+
 def load_or_create_config() -> dict:
     if CONFIG_PATH.exists():
         return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -60,10 +101,8 @@ def load_or_create_config() -> dict:
 
     for i in range(1, count + 1):
         print(f"\nAccount {i}:")
-        user = input("  Username: ").strip().lstrip("@")
-        sid = input("  sessionid cookie (leave blank to use password): ").strip()
-        pwd = "" if sid else input("  Password: ").strip()
-        accounts.append({"username": user, "password": pwd, "sessionid": sid})
+        user = input("  Instagram Username: ").strip().lstrip("@")
+        accounts.append({"username": user})
 
     config = {
         "target_username": target,
@@ -93,7 +132,7 @@ def load_comments() -> list[str]:
     ]
 
 
-def get_client(username: str, password: str = "", sessionid: str = "") -> Client:
+def get_client(username: str) -> Client:
     SESSIONS_DIR.mkdir(exist_ok=True)
     session_file = SESSIONS_DIR / f"session_{username}.json"
     cl = Client()
@@ -104,7 +143,7 @@ def get_client(username: str, password: str = "", sessionid: str = "") -> Client
             cl.account_info()
             return cl
         except Exception:
-            print(f"[{username}] Saved session expired, logging in again...")
+            print(f"[{username}] Saved session expired, opening browser to log in again...")
     else:
         cl.set_device({
             "app_version": "362.0.0.27.211",
@@ -119,11 +158,8 @@ def get_client(username: str, password: str = "", sessionid: str = "") -> Client
             "version_code": "680686557",
         })
 
-    if sessionid:
-        cl.login_by_sessionid(sessionid)
-    else:
-        cl.login(username, password)
-
+    sessionid = grab_sessionid_via_browser(username)
+    cl.login_by_sessionid(sessionid)
     cl.dump_settings(session_file)
     return cl
 
@@ -156,11 +192,9 @@ def main():
     clients = {}
     for acc in config["accounts"]:
         u = acc["username"]
-        p = acc.get("password", "")
-        sid = acc.get("sessionid", "")
         try:
-            print(f"Logging in @{u}...")
-            clients[u] = get_client(u, p, sid)
+            print(f"Checking login for @{u}...")
+            clients[u] = get_client(u)
         except Exception as e:
             print(f"Failed to log in @{u}: {e}")
 
