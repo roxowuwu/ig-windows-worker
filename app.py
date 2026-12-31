@@ -15,6 +15,7 @@ CONFIG_PATH = Path("config.json")
 COMMENTS_PATH = Path("comments.txt")
 DB_PATH = Path("state.db")
 SESSIONS_DIR = Path("sessions")
+BACKLOG_FETCH_LIMIT = 50
 
 
 def init_db():
@@ -60,8 +61,9 @@ def load_or_create_config() -> dict:
     for i in range(1, count + 1):
         print(f"\nAccount {i}:")
         user = input("  Username: ").strip().lstrip("@")
-        pwd = input("  Password: ").strip()
-        accounts.append({"username": user, "password": pwd})
+        sid = input("  sessionid cookie (leave blank to use password): ").strip()
+        pwd = "" if sid else input("  Password: ").strip()
+        accounts.append({"username": user, "password": pwd, "sessionid": sid})
 
     config = {
         "target_username": target,
@@ -84,16 +86,44 @@ def load_comments() -> list[str]:
         ]
         COMMENTS_PATH.write_text("\n".join(default_comments), encoding="utf-8")
         return default_comments
-    return [line.strip() for line in COMMENTS_PATH.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [
+        line.strip()
+        for line in COMMENTS_PATH.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
 
 
-def get_client(username: str, password: str) -> Client:
+def get_client(username: str, password: str = "", sessionid: str = "") -> Client:
     SESSIONS_DIR.mkdir(exist_ok=True)
     session_file = SESSIONS_DIR / f"session_{username}.json"
     cl = Client()
+
     if session_file.exists():
         cl.load_settings(session_file)
-    cl.login(username, password)
+        try:
+            cl.account_info()
+            return cl
+        except Exception:
+            print(f"[{username}] Saved session expired, logging in again...")
+    else:
+        cl.set_device({
+            "app_version": "362.0.0.27.211",
+            "android_version": 33,
+            "android_release": "13.0",
+            "dpi": "420dpi",
+            "resolution": "1080x2400",
+            "manufacturer": "Samsung",
+            "device": "dm1q",
+            "model": "SM-S911B",
+            "cpu": "qcom",
+            "version_code": "680686557",
+        })
+
+    if sessionid:
+        cl.login_by_sessionid(sessionid)
+    else:
+        cl.login(username, password)
+
     cl.dump_settings(session_file)
     return cl
 
@@ -108,7 +138,9 @@ def process_media(cl: Client, username: str, media_id: str, comments: list[str])
 
     if comments:
         comment = random.choice(comments)
-        time.sleep(random.randint(15, 45))
+        comment_delay = random.randint(15, 45)
+        print(f"[{username}] Waiting {comment_delay}s before commenting...")
+        time.sleep(comment_delay)
         cl.media_comment(media_id, comment)
         print(f"[{username}] Commented on {media_id}: {comment}")
 
@@ -123,10 +155,12 @@ def main():
 
     clients = {}
     for acc in config["accounts"]:
-        u, p = acc["username"], acc["password"]
+        u = acc["username"]
+        p = acc.get("password", "")
+        sid = acc.get("sessionid", "")
         try:
             print(f"Logging in @{u}...")
-            clients[u] = get_client(u, p)
+            clients[u] = get_client(u, p, sid)
         except Exception as e:
             print(f"Failed to log in @{u}: {e}")
 
@@ -135,17 +169,18 @@ def main():
         input("Press Enter to close...")
         return
 
-    # Use the first client to resolve the target user_id
     first_client = next(iter(clients.values()))
     target_id = first_client.user_id_from_username(target)
     print(f"\nConnected! Target: @{target} (id={target_id})\n")
 
-    # Fetch all past posts once (amount=0 means all media in instagrapi)
-    print("Scanning past posts (this may take a moment)...")
-    all_medias = list(reversed(first_client.user_medias(target_id, amount=0)))
-    print(f"Found {len(all_medias)} total posts.")
+    print(f"Scanning recent posts (up to {BACKLOG_FETCH_LIMIT})...")
+    try:
+        all_medias = list(reversed(first_client.user_medias(target_id, amount=BACKLOG_FETCH_LIMIT)))
+        print(f"Found {len(all_medias)} posts.")
+    except Exception as e:
+        print(f"Error fetching posts: {e}")
+        all_medias = []
 
-    # Process backlog safely with staggered delays
     for media in all_medias:
         mid = str(media.id)
         accounts_list = list(clients.items())
@@ -156,8 +191,9 @@ def main():
                 continue
             try:
                 process_media(cl, username, mid, comments)
-                # Stagger between accounts on the same PC/IP
-                time.sleep(random.randint(120, 360))
+                wait_between = random.randint(120, 360)
+                print(f"[{username}] Cooling down for {wait_between}s before next post...")
+                time.sleep(wait_between)
             except (PleaseWaitFewMinutes, FeedbackRequired) as e:
                 print(f"[{username}] Rate limit warning: {e}. Sleeping 45 min.")
                 time.sleep(2700)
@@ -168,8 +204,7 @@ def main():
             except Exception as e:
                 print(f"[{username}] Error on {mid}: {e}")
 
-    # Ongoing loop for new posts
-    print("\nPast posts done! Watching for new posts...")
+    print("\nInitial posts done! Watching for new posts...")
     while clients:
         try:
             recent = list(reversed(next(iter(clients.values())).user_medias(target_id, amount=5)))
@@ -182,7 +217,9 @@ def main():
                     if is_processed(username, mid):
                         continue
                     process_media(cl, username, mid, comments)
-                    time.sleep(random.randint(180, 480))
+                    wait_between = random.randint(180, 480)
+                    print(f"[{username}] Cooling down for {wait_between}s before next action...")
+                    time.sleep(wait_between)
         except (PleaseWaitFewMinutes, FeedbackRequired) as e:
             print(f"Rate limit warning: {e}. Sleeping 45 min.")
             time.sleep(2700)
