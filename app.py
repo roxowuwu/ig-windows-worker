@@ -1,6 +1,8 @@
+import ctypes
 import json
 import random
 import sqlite3
+import sys
 import time
 from pathlib import Path
 from instagrapi import Client
@@ -16,7 +18,40 @@ CONFIG_PATH = Path("config.json")
 COMMENTS_PATH = Path("comments.txt")
 DB_PATH = Path("state.db")
 SESSIONS_DIR = Path("sessions")
-BACKLOG_FETCH_LIMIT = 50
+BACKLOG_FETCH_LIMIT = 100
+
+
+def apply_windows_tweaks():
+    """Improve stability on Windows without affecting Linux/macOS."""
+    if sys.stdout and hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+    if sys.platform != "win32":
+        return
+
+    # 1. Disable Command Prompt QuickEdit Mode so clicking the console doesn't pause the script
+    try:
+        kernel32 = ctypes.windll.kernel32
+        stdin_handle = kernel32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+        mode = ctypes.c_uint32()
+        if kernel32.GetConsoleMode(stdin_handle, ctypes.byref(mode)):
+            ENABLE_QUICK_EDIT_MODE = 0x0040
+            ENABLE_EXTENDED_FLAGS = 0x0080
+            new_mode = (mode.value & ~ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS
+            kernel32.SetConsoleMode(stdin_handle, new_mode)
+    except Exception:
+        pass
+
+    # 2. Prevent Windows from going to sleep while this script is running
+    try:
+        ES_CONTINUOUS = 0x80000000
+        ES_SYSTEM_REQUIRED = 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+    except Exception:
+        pass
 
 
 def init_db():
@@ -51,14 +86,16 @@ def mark_processed(username: str, media_id: str):
 
 
 def grab_sessionid_via_browser(username: str) -> str:
-    """Opens a visible browser window so the user logs in normally."""
+    """Opens a maximized visible browser window so the user logs in normally."""
     print(f"\n[{username}] A browser window will open shortly.")
     print("Please log in to Instagram normally (including any OTP/2FA).")
+    print("If a captcha appears and looks tight, press Ctrl + '-' to zoom out.")
     print("The window will close automatically once login is detected.\n")
 
     sessionid = ""
     launch_args = [
         "--disable-blink-features=AutomationControlled",
+        "--start-maximized",
     ]
 
     with sync_playwright() as p:
@@ -85,7 +122,8 @@ def grab_sessionid_via_browser(username: str) -> str:
                     ignore_default_args=["--enable-automation"],
                 )
 
-        context = browser.new_context()
+        # no_viewport=True lets the page fill the real window size and scroll normally
+        context = browser.new_context(no_viewport=True)
         page = context.new_page()
         page.add_init_script(
             "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
@@ -94,7 +132,15 @@ def grab_sessionid_via_browser(username: str) -> str:
 
         # Poll cookies until Instagram issues sessionid (max 5 minutes)
         for _ in range(150):
-            cookies = context.cookies("https://www.instagram.com")
+            try:
+                if page.is_closed():
+                    raise RuntimeError(f"Browser window was closed before login finished for @{username}.")
+                cookies = context.cookies("https://www.instagram.com")
+            except RuntimeError:
+                raise
+            except Exception:
+                raise RuntimeError(f"Browser window was closed before login finished for @{username}.")
+
             for c in cookies:
                 if c["name"] == "sessionid" and c["value"]:
                     sessionid = c["value"]
@@ -103,7 +149,10 @@ def grab_sessionid_via_browser(username: str) -> str:
                 break
             time.sleep(2)
 
-        browser.close()
+        try:
+            browser.close()
+        except Exception:
+            pass
 
     if not sessionid:
         raise RuntimeError(f"Login timed out for @{username}. No session detected.")
@@ -125,9 +174,14 @@ def load_or_create_config() -> dict:
 
     print("=== Setup ===")
     target = input("Enter the target Instagram page username: ").strip().lstrip("@")
-    count = int(input("How many Instagram IDs do you want to add (1-3)? ").strip())
-    accounts = []
+    while True:
+        raw_count = input("How many Instagram IDs do you want to add (1-3)? ").strip()
+        if raw_count in {"1", "2", "3"}:
+            count = int(raw_count)
+            break
+        print("Please enter 1, 2, or 3.")
 
+    accounts = []
     for i in range(1, count + 1):
         print(f"\nAccount {i}:")
         user = input("  Instagram Username: ").strip().lstrip("@")
@@ -195,7 +249,7 @@ def get_client(username: str) -> Client:
 
 
 def process_media(cl: Client, username: str, media_id: str, comments: list[str]):
-    delay = random.randint(45, 180)
+    delay = random.randint(18, 45)
     print(f"[{username}] Waiting {delay}s before interacting with {media_id}...")
     time.sleep(delay)
 
@@ -204,7 +258,7 @@ def process_media(cl: Client, username: str, media_id: str, comments: list[str])
 
     if comments:
         comment = random.choice(comments)
-        comment_delay = random.randint(15, 45)
+        comment_delay = random.randint(8, 20)
         print(f"[{username}] Waiting {comment_delay}s before commenting...")
         time.sleep(comment_delay)
         cl.media_comment(media_id, comment)
@@ -214,6 +268,7 @@ def process_media(cl: Client, username: str, media_id: str, comments: list[str])
 
 
 def main():
+    apply_windows_tweaks()
     init_db()
     config = load_or_create_config()
     comments = load_comments()
@@ -255,7 +310,7 @@ def main():
                 continue
             try:
                 process_media(cl, username, mid, comments)
-                wait_between = random.randint(120, 360)
+                wait_between = random.randint(45, 110)
                 print(f"[{username}] Cooling down for {wait_between}s before next post...")
                 time.sleep(wait_between)
             except (PleaseWaitFewMinutes, FeedbackRequired) as e:
@@ -281,7 +336,7 @@ def main():
                     if is_processed(username, mid):
                         continue
                     process_media(cl, username, mid, comments)
-                    wait_between = random.randint(180, 480)
+                    wait_between = random.randint(90, 210)
                     print(f"[{username}] Cooling down for {wait_between}s before next action...")
                     time.sleep(wait_between)
         except (PleaseWaitFewMinutes, FeedbackRequired) as e:
