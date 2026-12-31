@@ -92,9 +92,17 @@ def grab_sessionid_via_browser(username: str) -> str:
 
 def load_or_create_config() -> dict:
     if CONFIG_PATH.exists():
-        return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        old_config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        saved_users = ", ".join(f"@{a['username']}" for a in old_config.get("accounts", []))
+        print(f"Saved target: @{old_config.get('target_username')} | Saved accounts: {saved_users}")
+        choice = input(
+            "Press Enter to continue with saved ID(s), or type 'n' to enter a different ID: "
+        ).strip().lower()
+        if choice != "n":
+            return old_config
+        print("\nStarting fresh setup...")
 
-    print("=== First-Time Setup ===")
+    print("=== Setup ===")
     target = input("Enter the target Instagram page username: ").strip().lstrip("@")
     count = int(input("How many Instagram IDs do you want to add (1-3)? ").strip())
     accounts = []
@@ -111,7 +119,7 @@ def load_or_create_config() -> dict:
         "poll_max_seconds": 2700,
     }
     CONFIG_PATH.write_text(json.dumps(config, indent=2), encoding="utf-8")
-    print(f"\nSaved to {CONFIG_PATH}. (Delete it later if you want to reconfigure.)\n")
+    print(f"\nSaved to {CONFIG_PATH}.\n")
     return config
 
 
@@ -143,7 +151,8 @@ def get_client(username: str) -> Client:
             cl.account_info()
             return cl
         except Exception:
-            print(f"[{username}] Saved session expired, opening browser to log in again...")
+            print(f"[{username}] Saved session expired, clearing old session...")
+            session_file.unlink(missing_ok=True)
     else:
         cl.set_device({
             "app_version": "362.0.0.27.211",
